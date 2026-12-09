@@ -1,0 +1,5 @@
+name: nimbus_healer_demo
+version: "1.0.0"
+profile: nimbus
+model-paths: ["models"]
+seed-paths: ["seeds"]
