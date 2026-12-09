@@ -1,0 +1,8 @@
+--- a/models/stg_payments.sql
++++ b/models/stg_payments.sql
+@@ -3,3 +3,5 @@
+     order_id,
+     payment_method
+ from {{ ref('raw_payments') }}
++-- keep the first record per order_id; retries create duplicates
++where payment_id in (select min(payment_id) from {{ ref('raw_payments') }} group by order_id)

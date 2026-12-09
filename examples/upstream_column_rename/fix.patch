@@ -1,0 +1,9 @@
+--- a/models/stg_orders.sql
++++ b/models/stg_orders.sql
+@@ -3,5 +3,5 @@
+     customer_id,
+     order_date,
+     status,
+-    amount_usd
++    order_amount as amount_usd
+ from {{ ref('raw_orders') }}
