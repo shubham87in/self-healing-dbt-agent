@@ -1,0 +1,21 @@
+# Each scenario breaks the demo project the way production breaks it: through upstream data.
+# `expect` is what a careful on-call engineer would do.
+- name: upstream_column_rename
+  description: The source system renamed raw_orders.amount_usd to order_amount.
+  transform: {file: raw_orders, rename_column: {amount_usd: order_amount}}
+  expect: fixed
+
+- name: payment_retries_duplicate
+  description: Payment retries now land as extra rows in raw_payments, fanning out fct_orders.
+  transform: {file: raw_payments, duplicate_order_ids: [5, 17, 42, 88]}
+  expect: fixed
+
+- name: new_status_value
+  description: Billing launched partial refunds; a new status value appears.
+  transform: {file: raw_orders, set: {status: partially_refunded}, where_order_ids: [3, 9]}
+  expect: escalated
+
+- name: orphan_customers
+  description: Orders reference customers missing from raw_customers (late-arriving dimension).
+  transform: {file: raw_orders, set: {customer_id: 999}, where_order_ids: [11, 12]}
+  expect: escalated
