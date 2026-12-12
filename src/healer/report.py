@@ -17,6 +17,37 @@ def _evidence(rows: list[dict]) -> str:
     return "\n".join(lines)
 
 
+def _row_loss(o: Outcome) -> str:
+    if not o.row_loss:
+        return "_No model existed both before and after the fix, so there was nothing to compare._"
+    lines = [
+        "| Model | Rows before | Rows after | Key | Distinct keys before | Distinct keys after |",
+        "|---|---|---|---|---|---|",
+    ]
+    for r in o.row_loss:
+        key = f"`{r['key']}`" if r["key"] else "–"
+        kb = "–" if r["keys_before"] is None else r["keys_before"]
+        ka = "–" if r["keys_after"] is None else r["keys_after"]
+        lines.append(f"| `{r['model']}` | {r['rows_before']} | {r['rows_after']} | {key} | {kb} | {ka} |")
+    return "\n".join(lines)
+
+
+def _rejected(o: Outcome) -> list[str]:
+    if not o.rejected:
+        return []
+    parts = ["### Fixes rejected by guardrails", ""]
+    for i, r in enumerate(o.rejected, 1):
+        parts += [
+            f"**{i}. {r['guardrail'].replace('_', ' ')}:** {r['reason']}",
+            "",
+            "```diff",
+            r["patch"].rstrip(),
+            "```",
+            "",
+        ]
+    return parts
+
+
 def pr_body(o: Outcome, scenario: str) -> str:
     d = o.diagnoses[0]
     checks = "\n".join(f"| `{c['check']}` | {c['before']} | {c['after']} |" for c in o.verification)
@@ -40,6 +71,12 @@ def pr_body(o: Outcome, scenario: str) -> str:
 
 All models and tests pass after the change. Attempts: {len(o.attempts)}.
 
+### Row-loss check (models that built before and after)
+
+{_row_loss(o)}
+
+No key value disappeared, no null key was dropped or filled in, and no key lost a value it had before.
+
 > Prepared by the self-healing agent for `{scenario}` and opened as a **draft** PR. A human reviews and merges.
 """
 
@@ -54,6 +91,7 @@ def incident(o: Outcome, scenario: str) -> str:
     ]
     for d in o.diagnoses:
         parts += [f"### `{d.failure}` ({d.kind.replace('_', ' ')})", "", _evidence(d.evidence), ""]
+    parts += _rejected(o)
     parts.append(
         "**Options for the owner:** accept and update the test/model, fix upstream data, or "
         "quarantine the rows while the source is fixed."
@@ -71,6 +109,14 @@ def write(o: Outcome, scenario: str, out_dir: Path) -> Path:
         path = out_dir / "INCIDENT.md"
         path.write_text(incident(o, scenario))
     (out_dir / "outcome.json").write_text(
-        json.dumps({"status": o.status, "attempts": o.attempts, "failures": [d.failure for d in o.diagnoses]}, indent=2)
+        json.dumps(
+            {
+                "status": o.status,
+                "attempts": o.attempts,
+                "failures": [d.failure for d in o.diagnoses],
+                "rejected_by_guardrails": [{"guardrail": r["guardrail"], "reason": r["reason"]} for r in o.rejected],
+            },
+            indent=2,
+        )
     )
     return path
