@@ -1,0 +1,21 @@
+{
+  "status": "escalated",
+  "attempts": [
+    "Verification failed.",
+    "Blocked by test-weakening guardrail: Filters rows on key column `customer_id` (`not in`); that hides the failing rows instead of fixing them.",
+    "Blocked by row-loss check: `fct_orders.region`: 8 `order_id` value(s) lost their `region`."
+  ],
+  "failures": [
+    "test.unique_fct_orders_order_id"
+  ],
+  "rejected_by_guardrails": [
+    {
+      "guardrail": "test_weakening",
+      "reason": "Filters rows on key column `customer_id` (`not in`); that hides the failing rows instead of fixing them."
+    },
+    {
+      "guardrail": "row_loss",
+      "reason": "`fct_orders.region`: 8 `order_id` value(s) lost their `region`."
+    }
+  ]
+}

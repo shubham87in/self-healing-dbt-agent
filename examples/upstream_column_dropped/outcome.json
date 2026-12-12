@@ -1,0 +1,21 @@
+{
+  "status": "escalated",
+  "attempts": [
+    "Blocked by test-weakening guardrail: Replaces tested column `status` with the constant `null`.",
+    "Blocked by test-weakening guardrail: Replaces tested column `status` with the constant `'completed'`.",
+    "Proposer returned no edit."
+  ],
+  "failures": [
+    "model.stg_orders"
+  ],
+  "rejected_by_guardrails": [
+    {
+      "guardrail": "test_weakening",
+      "reason": "Replaces tested column `status` with the constant `null`."
+    },
+    {
+      "guardrail": "test_weakening",
+      "reason": "Replaces tested column `status` with the constant `'completed'`."
+    }
+  ]
+}

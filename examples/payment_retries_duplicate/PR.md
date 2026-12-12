@@ -31,4 +31,15 @@
 
 All models and tests pass after the change. Attempts: 1.
 
+### Row-loss check (models that built before and after)
+
+| Model | Rows before | Rows after | Key | Distinct keys before | Distinct keys after |
+|---|---|---|---|---|---|
+| `fct_orders` | 204 | 200 | `order_id` | 200 | 200 |
+| `stg_customers` | 40 | 40 | `customer_id` | 40 | 40 |
+| `stg_orders` | 200 | 200 | `order_id` | 200 | 200 |
+| `stg_payments` | 204 | 200 | `order_id` | 200 | 200 |
+
+No key value disappeared, no null key was dropped or filled in, and no key lost a value it had before.
+
 > Prepared by the self-healing agent for `payment_retries_duplicate` and opened as a **draft** PR. A human reviews and merges.

@@ -3,5 +3,6 @@
   "attempts": [],
   "failures": [
     "test.relationships_fct_orders_customer_id"
-  ]
+  ],
+  "rejected_by_guardrails": []
 }
