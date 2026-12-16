@@ -20,6 +20,8 @@
 _none_
 
 ### Verification (sandbox rebuild)
+Verified with a full rebuild with the offline SQLite runner.
+
 | Check | Before | After |
 |---|---|---|
 | `model.stg_orders` | error | success |

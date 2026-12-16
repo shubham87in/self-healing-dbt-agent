@@ -8,6 +8,7 @@
   "failures": [
     "test.unique_fct_orders_order_id"
   ],
+  "verified_with": "a full rebuild with the offline SQLite runner",
   "rejected_by_guardrails": [
     {
       "guardrail": "test_weakening",
