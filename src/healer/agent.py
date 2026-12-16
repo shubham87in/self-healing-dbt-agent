@@ -9,7 +9,6 @@ from __future__ import annotations
 import difflib
 import re
 import shutil
-import sqlite3
 import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -17,9 +16,11 @@ from typing import Any
 
 import yaml
 
+from . import db
+from .backends import Backend, SqliteBackend
 from .guardrails import RowLoss, check_test_weakening, key_columns, row_loss
 from .llm import Proposer
-from .runner import REF, Result, build
+from .runner import REF, Result
 
 AUTO_FIXABLE = {"missing_column", "duplicate_key"}
 ESCALATION_REASON = {
@@ -30,6 +31,8 @@ ESCALATION_REASON = {
     "null_key": "Nulls in a key column come from the source. Filling them in would invent data.",
     "source_duplicates": "Duplicates exist in the source itself, not from a join. The owner must say which row wins.",
     "unknown": "The failure doesn't match a known pattern.",
+    "unsupported_test": "The failing test isn't one the agent knows how to diagnose (it handles unique, not_null, "
+    "accepted_values and relationships).",
 }
 GUARDRAIL_ESCALATION = (
     "No honest fix was found. The edits that would turn the build green do it by weakening the tests "
@@ -39,6 +42,17 @@ JOIN = re.compile(
     r"join\s+\{\{\s*ref\(['\"](\w+)['\"]\)\s*\}\}\s+as\s+(\w+)\s+on\s+(\w+)\.(\w+)\s*=\s*(\w+)\.(\w+)", re.IGNORECASE
 )
 MAX_CHANGED_LINES = 20
+# Missing-column errors as SQLite, DuckDB, Postgres/Redshift, Snowflake and Databricks word them.
+MISSING_COLUMN = re.compile(
+    r"no such column: (?:\w+\.)?(\w+)"
+    r"|Referenced column \"(\w+)\" not found"
+    r"|column \"?(?:\w+\.)?(\w+)\"? does not exist"
+    r"|invalid identifier '(?:\w+\.)?(\w+)'"
+    r"|cannot be resolved\W+(?:\w+\.)?(\w+)"
+    r"|A column or function parameter with name `(?:\w+`\.`)?(\w+)` cannot be resolved",
+    re.IGNORECASE,
+)
+OK_STATES = {"success", "pass", "warn"}
 
 
 @dataclass
@@ -65,32 +79,38 @@ class Outcome:
     owner: str | None = None
     row_loss: list[dict[str, Any]] = field(default_factory=list)  # per-model rows/keys before vs after the fix
     rejected: list[dict[str, Any]] = field(default_factory=list)  # fixes blocked by a guardrail, with the reason
+    verified_with: str = ""  # how the sandbox rebuild was done (runner or dbt command)
 
 
-def _rows(con: sqlite3.Connection, sql: str, limit: int = 5) -> list[dict[str, Any]]:
+def _rows(con: Any, sql: str, limit: int = 5) -> list[dict[str, Any]]:
+    """Evidence rows. Without a warehouse connection (real-dbt mode on an unsupported adapter) there are none."""
+    if con is None:
+        return []
     cur = con.execute(f"{sql} LIMIT {limit}")
     cols = [c[0] for c in cur.description]
     return [dict(zip(cols, r, strict=False)) for r in cur.fetchall()]
 
 
-def _columns(con: sqlite3.Connection, table: str) -> list[str]:
-    return [r[1] for r in con.execute(f"PRAGMA table_info({table})")]
+def _columns(con: Any, table: str) -> list[str]:
+    return db.columns(con, table) if con is not None else []
 
 
-def diagnose(project: Path, results: list[Result], con: sqlite3.Connection) -> list[Diagnosis]:
+def diagnose(
+    project: Path, results: list[Result], con: Any, backend: Backend | None = None
+) -> list[Diagnosis]:
+    backend = backend or SqliteBackend()
     out = []
     for r in results:
         if r.status == "error" and r.model:
-            m = re.search(r"no such column: (?:\w+\.)?(\w+)", r.message)
-            kind = "missing_column" if m else "unknown"
-            out.append(
-                Diagnosis(r.unique_id, kind, r.model, {"column": m.group(1) if m else None, "message": r.message})
-            )
+            m = MISSING_COLUMN.search(r.message)
+            col = next((g for g in m.groups() if g), None) if m else None
+            kind = "missing_column" if col else "unknown"
+            out.append(Diagnosis(r.unique_id, kind, r.model, {"column": col, "message": r.message}))
         elif r.status == "fail":
             t = r.test
             model, col = t["model"], t["column"]
             if t["kind"] == "unique":
-                out.append(_diagnose_duplicates(project, con, r.unique_id, model, col))
+                out.append(_diagnose_duplicates(project, con, r.unique_id, model, col, backend))
             elif t["kind"] == "accepted_values":
                 ev = _rows(
                     con,
@@ -116,11 +136,15 @@ def diagnose(project: Path, results: list[Result], con: sqlite3.Connection) -> l
                         _rows(con, f"SELECT * FROM {model} WHERE {col} IS NULL"),
                     )
                 )
+            else:
+                out.append(Diagnosis(r.unique_id, "unsupported_test", model or "", {"test": t.get("kind")}))
     return out
 
 
-def _diagnose_duplicates(project: Path, con: sqlite3.Connection, uid: str, model: str, col: str) -> Diagnosis:
-    sql = (project / "models" / f"{model}.sql").read_text()
+def _diagnose_duplicates(
+    project: Path, con: Any, uid: str, model: str, col: str, backend: Backend
+) -> Diagnosis:
+    sql = (project / backend.model_file(project, model)).read_text()
     for upstream, alias, _a, _ka, _b, kb in JOIN.findall(sql):
         dupes = _rows(
             con,
@@ -128,7 +152,7 @@ def _diagnose_duplicates(project: Path, con: sqlite3.Connection, uid: str, model
             f"(SELECT {kb} FROM {upstream} GROUP BY {kb} HAVING COUNT(*) > 1) ORDER BY {kb}",
         )
         if dupes:
-            up_sql = (project / "models" / f"{upstream}.sql").read_text()
+            up_sql = (project / backend.model_file(project, upstream)).read_text()
             refs = REF.findall(up_sql)
             return Diagnosis(
                 uid,
@@ -153,8 +177,8 @@ def _diagnose_duplicates(project: Path, con: sqlite3.Connection, uid: str, model
     )
 
 
-def _target_file(d: Diagnosis) -> str:
-    return f"models/{d.detail['upstream_model'] if d.kind == 'duplicate_key' else d.model}.sql"
+def _target_file(d: Diagnosis, project: Path, backend: Backend) -> str:
+    return backend.model_file(project, d.detail["upstream_model"] if d.kind == "duplicate_key" else d.model)
 
 
 def check_policy(edit: dict[str, Any], project: Path) -> str | None:
@@ -181,24 +205,31 @@ def verify(
     edit: dict[str, Any],
     baseline: list[Result],
     target: str,
-    baseline_con: sqlite3.Connection | None = None,
+    baseline_con: Any = None,
+    backend: Backend | None = None,
+    check_rows: bool | None = None,
 ) -> tuple[bool, list[dict[str, Any]], RowLoss]:
-    """Apply the edit to a sandbox copy, rebuild, and compare with the baseline: test statuses, and
-    (when the baseline connection is given) rows and key coverage of every model (row-loss check)."""
+    """Apply the edit to a sandbox copy, rebuild it with the backend, and compare with the baseline: test
+    statuses, and rows and key coverage of every model (row-loss check). The row-loss check runs when a
+    baseline connection is given or ``check_rows`` is set; with ``check_rows`` and no way to read the
+    warehouse it fails closed."""
+    backend = backend or SqliteBackend()
+    check_rows = baseline_con is not None if check_rows is None else check_rows
     with tempfile.TemporaryDirectory() as tmp:
         sandbox = Path(tmp) / "project"
         shutil.copytree(project, sandbox)
         f = sandbox / edit["file"]
         f.write_text(f.read_text().replace(edit["find"], edit["replace"], 1))
-        after, con = build(sandbox)
+        after, con = backend.rebuild(sandbox, baseline)
         try:
-            models = sorted(p.stem for p in (sandbox / "models").glob("*.sql"))
-            loss = row_loss(baseline_con, con, models, key_columns(project)) if baseline_con else RowLoss()
+            models = backend.models(sandbox)
+            loss = row_loss(baseline_con, con, models, key_columns(project)) if check_rows else RowLoss()
         finally:
-            con.close()
+            if con is not None:
+                con.close()
     before = {r.unique_id: r.status for r in baseline}
     now = {r.unique_id: r.status for r in after}
-    ok_states = {"success", "pass"}
+    ok_states = OK_STATES
     regressions = [u for u, s in before.items() if s in ok_states and now.get(u) not in ok_states]
     table = [{"check": u, "before": before.get(u), "after": s} for u, s in now.items() if before.get(u) != s]
     fixed = now.get(target) in ok_states and not regressions and all(s in ok_states for s in now.values())
@@ -220,21 +251,32 @@ def _diff(project: Path, edit: dict[str, Any]) -> str:
 
 def _owner(project: Path, model: str, seen: set[str] | None = None) -> str | None:
     """``meta.owner`` of the model, or else of the nearest downstream model that has one."""
-    for path in (project / "models").glob("*.yml"):
+    for path in (project / "models").rglob("*.yml"):
         for m in (yaml.safe_load(path.read_text()) or {}).get("models", []):
             if m["name"] == model and m.get("meta", {}).get("owner"):
                 return str(m["meta"]["owner"])
     seen = (seen or set()) | {model}
-    for path in sorted((project / "models").glob("*.sql")):
+    for path in sorted((project / "models").rglob("*.sql")):
         refs_model = path.stem not in seen and model in REF.findall(path.read_text())
         if refs_model and (owner := _owner(project, path.stem, seen)):
             return owner
     return None
 
 
-def heal(project: Path, proposer: Proposer, max_attempts: int = 3) -> Outcome:
-    results, con = build(project)
-    diagnoses = diagnose(project, results, con)
+def heal(project: Path, proposer: Proposer, max_attempts: int = 3, backend: Backend | None = None) -> Outcome:
+    backend = backend or SqliteBackend()
+    results, con = backend.baseline(project)
+    try:
+        return _heal(project, proposer, max_attempts, backend, results, con)
+    finally:
+        if con is not None:
+            con.close()
+
+
+def _heal(
+    project: Path, proposer: Proposer, max_attempts: int, backend: Backend, results: list[Result], con: Any
+) -> Outcome:
+    diagnoses = diagnose(project, results, con, backend)
     if not diagnoses:
         return Outcome("healthy", [])
     owner = _owner(project, diagnoses[0].model)
@@ -243,54 +285,52 @@ def heal(project: Path, proposer: Proposer, max_attempts: int = 3) -> Outcome:
         return Outcome("escalated", diagnoses, owner=owner, rationale=ESCALATION_REASON[blocking[0].kind])
 
     d = diagnoses[0]
-    file = _target_file(d)
-    upstream = [c for ref in REF.findall((project / f"models/{d.model}.sql").read_text()) for c in _columns(con, ref)]
+    file = _target_file(d, project, backend)
+    model_file = backend.model_file(project, d.model)
+    upstream = [c for ref in REF.findall((project / model_file).read_text()) for c in _columns(con, ref)]
     payload: dict[str, Any] = {
         "diagnosis": {"kind": d.kind, "model": d.model, "detail": d.detail},
         "file": file,
         "file_content": (project / file).read_text(),
-        "model_file": f"models/{d.model}.sql",
-        "model_content": (project / f"models/{d.model}.sql").read_text(),
+        "model_file": model_file,
+        "model_content": (project / model_file).read_text(),
         "upstream_columns": upstream,
         "evidence": d.evidence,
         "attempt": 0,
         "previous_attempt": None,
     }
-    outcome = Outcome("gave_up", diagnoses, owner=owner)
-    try:
-        for attempt in range(max_attempts):
-            payload["attempt"] = attempt
-            edit = proposer.propose(payload)
-            if not edit:
-                outcome.attempts.append("Proposer returned no edit.")
-                break
-            if reason := check_policy(edit, project):
-                outcome.attempts.append(f"Rejected by policy: {reason}")
-                payload["previous_attempt"] = {"edit": edit, "error": reason}
-                continue
-            if reason := check_test_weakening(edit, project):
-                outcome.attempts.append(f"Blocked by test-weakening guardrail: {reason}")
-                outcome.rejected.append({"guardrail": "test_weakening", "reason": reason, "patch": _diff(project, edit)})
-                payload["previous_attempt"] = {"edit": edit, "error": reason}
-                continue
-            fixed, table, loss = verify(project, edit, results, d.failure, con)
-            outcome.verification = table
-            outcome.row_loss = loss.table()
-            if loss.problems:
-                reason = " ".join(loss.problems)
-                outcome.attempts.append(f"Blocked by row-loss check: {reason}")
-                outcome.rejected.append({"guardrail": "row_loss", "reason": reason, "patch": _diff(project, edit)})
-                payload["previous_attempt"] = {"edit": edit, "error": f"Row-loss check failed: {reason}"}
-                continue
-            outcome.attempts.append("Verified: all checks pass." if fixed else "Verification failed.")
-            if fixed:
-                outcome.status = "fixed"
-                outcome.rationale = edit.get("rationale", "")
-                outcome.patch = _diff(project, edit)
-                return outcome
-            payload["previous_attempt"] = {"edit": edit, "error": "Verification failed", "checks": table}
-    finally:
-        con.close()
+    outcome = Outcome("gave_up", diagnoses, owner=owner, verified_with=backend.describe())
+    for attempt in range(max_attempts):
+        payload["attempt"] = attempt
+        edit = proposer.propose(payload)
+        if not edit:
+            outcome.attempts.append("Proposer returned no edit.")
+            break
+        if reason := check_policy(edit, project):
+            outcome.attempts.append(f"Rejected by policy: {reason}")
+            payload["previous_attempt"] = {"edit": edit, "error": reason}
+            continue
+        if reason := check_test_weakening(edit, project):
+            outcome.attempts.append(f"Blocked by test-weakening guardrail: {reason}")
+            outcome.rejected.append({"guardrail": "test_weakening", "reason": reason, "patch": _diff(project, edit)})
+            payload["previous_attempt"] = {"edit": edit, "error": reason}
+            continue
+        fixed, table, loss = verify(project, edit, results, d.failure, con, backend, check_rows=True)
+        outcome.verification = table
+        outcome.row_loss = loss.table()
+        if loss.problems:
+            reason = " ".join(loss.problems)
+            outcome.attempts.append(f"Blocked by row-loss check: {reason}")
+            outcome.rejected.append({"guardrail": "row_loss", "reason": reason, "patch": _diff(project, edit)})
+            payload["previous_attempt"] = {"edit": edit, "error": f"Row-loss check failed: {reason}"}
+            continue
+        outcome.attempts.append("Verified: all checks pass." if fixed else "Verification failed.")
+        if fixed:
+            outcome.status = "fixed"
+            outcome.rationale = edit.get("rationale", "")
+            outcome.patch = _diff(project, edit)
+            return outcome
+        payload["previous_attempt"] = {"edit": edit, "error": "Verification failed", "checks": table}
     if outcome.rejected:
         # Shortcuts were the only way to green: that's a data problem for the owner, not a failed fix.
         outcome.status = "escalated"
