@@ -6,5 +6,6 @@
   "failures": [
     "model.stg_orders"
   ],
+  "verified_with": "a full rebuild with the offline SQLite runner",
   "rejected_by_guardrails": []
 }

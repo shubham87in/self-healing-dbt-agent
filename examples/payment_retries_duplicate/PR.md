@@ -25,6 +25,8 @@
 | 42 | 42 | invoice |
 
 ### Verification (sandbox rebuild)
+Verified with a full rebuild with the offline SQLite runner.
+
 | Check | Before | After |
 |---|---|---|
 | `test.unique_fct_orders_order_id` | fail | pass |

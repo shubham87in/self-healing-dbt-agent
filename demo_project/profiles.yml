@@ -1,0 +1,8 @@
+# Used only by real-dbt mode (`heal dbt`, `heal scenarios --runner dbt`). The default runner is SQLite.
+nimbus:
+  target: dev
+  outputs:
+    dev:
+      type: duckdb
+      path: nimbus.duckdb
+      threads: 4

@@ -21,3 +21,17 @@ jobs:
       - run: pytest -q
       - name: Scenario suite
         run: heal scenarios --out /tmp/heal
+
+  real-dbt:
+    # Same scenarios, but read from dbt's own run_results.json/manifest.json and verified with a real
+    # `dbt build --select state:modified+` on DuckDB.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -e ".[dev,dbt]"
+      - run: pytest -q tests/test_dbt_mode.py
+      - name: Scenario suite (real dbt)
+        run: heal scenarios --runner dbt --out /tmp/heal-dbt

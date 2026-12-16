@@ -24,11 +24,11 @@ the project, matched by name in every model that has them.
 from __future__ import annotations
 
 import re
-import sqlite3
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from . import db
 from .runner import tests_from_yaml
 
 KEY_TESTS = {"unique", "not_null", "relationships"}
@@ -110,19 +110,11 @@ class RowLoss:
         return [d.__dict__ for d in self.deltas]
 
 
-def _tables(con: sqlite3.Connection) -> set[str]:
-    return {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+def _distinct(con: Any, table: str, col: str) -> set[Any]:
+    return {r[0] for r in con.execute(f"SELECT DISTINCT {col} FROM {table} WHERE {col} IS NOT NULL").fetchall()}
 
 
-def _cols(con: sqlite3.Connection, table: str) -> list[str]:
-    return [r[1] for r in con.execute(f"PRAGMA table_info({table})")]
-
-
-def _distinct(con: sqlite3.Connection, table: str, col: str) -> set[Any]:
-    return {r[0] for r in con.execute(f"SELECT DISTINCT {col} FROM {table} WHERE {col} IS NOT NULL")}
-
-
-def _count(con: sqlite3.Connection, sql: str) -> int:
+def _count(con: Any, sql: str) -> int:
     return int(con.execute(sql).fetchone()[0])
 
 
@@ -130,15 +122,24 @@ def _sample(values: set[Any], n: int = 5) -> str:
     return ", ".join(map(str, sorted(values, key=str)[:n])) + (" …" if len(values) > n else "")
 
 
-def row_loss(before: sqlite3.Connection, after: sqlite3.Connection, models: list[str], keys: set[str]) -> RowLoss:
+def row_loss(before: Any, after: Any, models: list[str], keys: set[str]) -> RowLoss:
     """Compare every model that exists in both builds. Models that did not build before are skipped:
-    there is nothing to compare them with (the static rules still apply to them)."""
+    there is nothing to compare them with (the static rules still apply to them).
+
+    Fails closed: without a connection to both builds (real-dbt mode on a warehouse with no reader),
+    the result carries a problem, so the agent escalates instead of shipping an unchecked fix."""
     out = RowLoss()
-    common = _tables(before) & _tables(after)
+    if before is None or after is None:
+        out.problems.append(
+            "Row-loss check could not run: no way to read this warehouse (supported: SQLite runner, DuckDB). "
+            "A fix that hasn't been checked for lost rows isn't shipped."
+        )
+        return out
+    common = db.tables(before) & db.tables(after)
     for model in models:
         if model not in common:
             continue
-        cols_b, cols_a = _cols(before, model), _cols(after, model)
+        cols_b, cols_a = db.columns(before, model), db.columns(after, model)
         rows_b, rows_a = _count(before, f"SELECT COUNT(*) FROM {model}"), _count(after, f"SELECT COUNT(*) FROM {model}")
         model_keys = [c for c in cols_b if c.lower() in keys and c in cols_a]
         if not model_keys:

@@ -65,6 +65,8 @@ def pr_body(o: Outcome, scenario: str) -> str:
 {_evidence(d.evidence)}
 
 ### Verification (sandbox rebuild)
+Verified with {o.verified_with or "a sandbox rebuild"}.
+
 | Check | Before | After |
 |---|---|---|
 {checks}
@@ -114,6 +116,7 @@ def write(o: Outcome, scenario: str, out_dir: Path) -> Path:
                 "status": o.status,
                 "attempts": o.attempts,
                 "failures": [d.failure for d in o.diagnoses],
+                "verified_with": o.verified_with,
                 "rejected_by_guardrails": [{"guardrail": r["guardrail"], "reason": r["reason"]} for r in o.rejected],
             },
             indent=2,

@@ -6,3 +6,8 @@ data/
 .pytest_cache/
 .mypy_cache/
 .ruff_cache/
+target/
+logs/
+*.duckdb
+*.duckdb.wal
+heal_out/

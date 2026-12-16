@@ -1,8 +1,8 @@
 """A tiny dbt-compatible runner on SQLite, so the agent can re-verify its own fixes offline.
 
 It understands `ref()`, seeds, and the four generic dbt tests, and reports results with dbt's
-statuses (success/error/pass/fail/skipped). Swapping it for real `dbt build` + run_results.json
-is the next step on the roadmap.
+statuses (success/error/pass/fail/skipped). For real projects, ``healer.dbt_mode`` reads dbt's own
+run_results.json/manifest.json and verifies with a real dbt command instead.
 """
 
 from __future__ import annotations
@@ -56,10 +56,10 @@ def load_seeds(con: sqlite3.Connection, seeds: Path) -> None:
 
 def tests_from_yaml(project: Path) -> list[dict[str, Any]]:
     tests = []
-    for path in sorted((project / "models").glob("*.yml")):
-        for model in (yaml.safe_load(path.read_text()) or {}).get("models", []):
-            for col in model.get("columns", []):
-                for t in col.get("data_tests", []):
+    for path in sorted((project / "models").rglob("*.yml")):
+        for model in (yaml.safe_load(path.read_text()) or {}).get("models", []) or []:
+            for col in model.get("columns", []) or []:
+                for t in col.get("data_tests", col.get("tests", [])) or []:
                     kind, args = (t, {}) if isinstance(t, str) else next(iter(t.items()))
                     args = (args or {}).get("arguments", args or {})
                     tests.append(
