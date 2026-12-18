@@ -1,5 +1,7 @@
 # Self-Healing dbt Agent
 
+[![ci](https://github.com/shubham87in/self-healing-dbt-agent/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/shubham87in/self-healing-dbt-agent/actions/workflows/ci.yml)
+
 **When the nightly build breaks, this agent works out why, writes the smallest safe fix, proves it in a sandbox, and opens a draft PR. When the fix is a business decision, it files an incident for the owner instead.**
 
 Most dbt failures come from upstream data, not from bad code: a renamed source column, payment retries that fan out a join, a new status value, orphaned keys. Some are safe for an agent to fix. Others look fixable but shouldn't be: widening `accepted_values` or filtering out orphans makes the test green and the numbers wrong. This project encodes that line.
