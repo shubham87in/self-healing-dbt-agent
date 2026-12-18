@@ -60,8 +60,9 @@ def tests_from_yaml(project: Path) -> list[dict[str, Any]]:
         for model in (yaml.safe_load(path.read_text()) or {}).get("models", []) or []:
             for col in model.get("columns", []) or []:
                 for t in col.get("data_tests", col.get("tests", [])) or []:
-                    kind, args = (t, {}) if isinstance(t, str) else next(iter(t.items()))
-                    args = (args or {}).get("arguments", args or {})
+                    kind, raw = (t, None) if isinstance(t, str) else next(iter(t.items()))
+                    args: dict[str, Any] = raw or {}
+                    args = args.get("arguments", args)
                     tests.append(
                         {
                             "model": model["name"],
